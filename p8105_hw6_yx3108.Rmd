@@ -9,3 +9,286 @@ library(tidyverse)
 library(p8105.datasets)
 library(modelr)
 ```
+
+## Problem 1
+
+```{r, fig.width=9, fig.height=12, message=FALSE, warning=FALSE}
+homicide_df = 
+  read_csv("data/homicide-data.csv", na = c("", "Unknown")) |>
+  mutate(
+    city_state = str_c(city, state, sep = ", "),
+    solved = as.numeric(disposition == "Closed by arrest"),
+    victim_age = as.numeric(victim_age)
+  ) |>
+  filter(
+    !city_state %in% c(
+      "Dallas, TX", "Phoenix, AZ",
+      "Kansas City, MO", "Tulsa, AL"
+    ),
+    victim_race %in% c("White", "Black"),
+    victim_sex %in% c("Male", "Female")
+  ) |>
+  mutate(
+    victim_sex = factor(victim_sex, 
+                        levels = c("Female", "Male"))
+  )
+
+# Logistic regression for Baltimore
+baltimore_fit = 
+  homicide_df |>
+  filter(city_state == "Baltimore, MD") |>
+  glm(
+    solved ~ victim_age + victim_sex + victim_race,
+    data = _,
+    family = binomial()
+  )
+
+baltimore_fit |>
+  broom::tidy(conf.int = TRUE, exponentiate = TRUE) |>
+  filter(term == "victim_sexMale") |>
+  select(estimate, conf.low, conf.high) |>
+  knitr::kable(digits = 3)
+
+# Logistic regression for each city
+city_results = 
+  homicide_df |>
+  nest(data = -city_state) |>
+  mutate(
+    fit = map(data, \(df) glm(
+      solved ~ victim_age + victim_sex + victim_race,
+      data = df,
+      family = binomial()
+    )),
+    results = map(fit, \(model) broom::tidy(
+      model,
+      conf.int = TRUE,
+      exponentiate = TRUE
+    ))
+  ) |>
+  select(city_state, results) |>
+  unnest(results) |>
+  filter(term == "victim_sexMale") |>
+  select(city_state, estimate, conf.low, conf.high)
+
+# Plot estimated odds ratios and confidence intervals
+city_results |>
+  mutate(city_state = fct_reorder(city_state, estimate)) |>
+  ggplot(aes(x = city_state, y = estimate)) +
+  geom_point() +
+  geom_errorbar(
+    aes(ymin = conf.low, ymax = conf.high),
+    width = 0.3
+  ) +
+  geom_hline(
+    yintercept = 1,
+    linetype = "dashed",
+    color = "red"
+  ) +
+  coord_flip() +
+  labs(
+    title = "Adjusted Odds Ratios by City",
+    x = "City",
+    y = "Adjusted Odds Ratio (Male vs. Female)"
+  ) +
+  theme_minimal()
+```
+
+In Baltimore, the adjusted odds ratio is 0.426, with a 95% confidence interval of (0.324, 0.558). After controlling for victim age and race, homicides involving male victims have 57.4% lower odds of being solved than those involving female victims.
+
+Across cities, most estimated odds ratios are below 1, suggesting that homicides involving male victims generally have lower odds of being solved. However, some confidence intervals include 1, indicating that the difference is not statistically significant in those cities.
+
+## Problem 2
+
+```{r}
+data("weather_df")
+
+set.seed(123)
+
+weather_clean =
+  weather_df |>
+  drop_na(tmax, tmin, prcp)
+
+# Generate 5000 bootstrap samples
+bootstrap_results =
+  weather_clean |>
+  modelr::bootstrap(n = 5000) |>
+  mutate(
+    models = map(strap, \(df) lm(
+      tmax ~ tmin + prcp,
+      data = as_tibble(df)
+    )),
+    r_squared = map_dbl(
+      models, \(model) broom::glance(model)$r.squared
+    ),
+    coefficients = map(models, broom::tidy)
+  ) |>
+  select(.id, r_squared, coefficients) |>
+  unnest(coefficients) |>
+  select(.id, r_squared, term, estimate) |>
+  pivot_wider(
+    names_from = term,
+    values_from = estimate
+  ) |>
+  mutate(beta_ratio = tmin / prcp) |>
+  select(.id, r_squared, beta_ratio)
+
+# Plot bootstrap distributions
+bootstrap_results |>
+  pivot_longer(
+    cols = c(r_squared, beta_ratio),
+    names_to = "statistic",
+    values_to = "estimate"
+  ) |>
+  ggplot(aes(x = estimate)) +
+  geom_histogram(
+    aes(y = after_stat(density)),
+    bins = 40,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  geom_density(color = "black") +
+  facet_wrap(~statistic, scales = "free") +
+  labs(
+    title = "Bootstrap Distributions",
+    x = "Estimate",
+    y = "Density"
+  ) +
+  theme_minimal()
+
+# Calculate 95% confidence intervals
+bootstrap_results |>
+  pivot_longer(
+    cols = c(r_squared, beta_ratio),
+    names_to = "statistic",
+    values_to = "estimate"
+  ) |>
+  group_by(statistic) |>
+  summarize(
+    mean = mean(estimate),
+    lower_ci = quantile(estimate, 0.025),
+    upper_ci = quantile(estimate, 0.975)
+  ) |>
+  knitr::kable(digits = 4)
+```
+
+The distribution of the beta ratio is left-skewed, while the distribution of R-squared is roughly bell-shaped with a slight left skew.
+
+The 95% confidence interval for the beta ratio is (-277.1703, -125.7063), and the 95% confidence interval for R-squared is (0.9344, 0.9466). The R-squared values are close to 0.94, meaning that the model explains about 94% of the variation in maximum temperature.
+
+
+## Problem 3
+
+```{r}
+# Load and clean data
+birthweight_df =
+  read_csv("data/birthweight.csv") |>
+  janitor::clean_names() |>
+  mutate(
+    across(c(babysex, frace, mrace, malform), as.factor)
+  )
+
+# Check missing values
+birthweight_df |>
+  summarize(across(everything(), ~sum(is.na(.x)))) |>
+  pivot_longer(
+    everything(),
+    names_to = "variable",
+    values_to = "missing"
+  ) |>
+  knitr::kable()
+
+birthweight_df =
+  birthweight_df |>
+  drop_na()
+
+# Proposed regression model
+my_model =
+  lm(
+    bwt ~ bhead + blength + gaweeks +
+      babysex + smoken + wtgain,
+    data = birthweight_df
+  )
+
+my_model |>
+  broom::tidy() |>
+  knitr::kable(digits = 3)
+
+# Plot residuals against fitted values
+birthweight_df |>
+  add_predictions(my_model) |>
+  add_residuals(my_model) |>
+  ggplot(aes(x = pred, y = resid)) +
+  geom_point(alpha = 0.3) +
+  geom_hline(
+    yintercept = 0,
+    color = "red",
+    linetype = "dashed"
+  ) +
+  labs(
+    title = "Residuals vs. Fitted Values",
+    x = "Fitted Values",
+    y = "Residuals"
+  ) +
+  theme_minimal()
+
+# Cross validation
+set.seed(123)
+
+cv_df =
+  crossv_mc(birthweight_df, n = 100, test = 0.2) |>
+  mutate(
+    train = map(train, as_tibble),
+    test = map(test, as_tibble)
+  ) |>
+  mutate(
+    my_model = map(train, \(df) lm(
+      bwt ~ bhead + blength + gaweeks +
+        babysex + smoken + wtgain,
+      data = df
+    )),
+    model_1 = map(train, \(df) lm(
+      bwt ~ blength + gaweeks,
+      data = df
+    )),
+    model_2 = map(train, \(df) lm(
+      bwt ~ bhead * blength * babysex,
+      data = df
+    ))
+  ) |>
+  mutate(
+    rmse_my_model = map2_dbl(my_model, test, rmse),
+    rmse_model_1 = map2_dbl(model_1, test, rmse),
+    rmse_model_2 = map2_dbl(model_2, test, rmse)
+  )
+
+# Compare prediction errors
+cv_df |>
+  select(starts_with("rmse")) |>
+  pivot_longer(
+    everything(),
+    names_to = "model",
+    values_to = "rmse"
+  ) |>
+  ggplot(aes(x = model, y = rmse, fill = model)) +
+  geom_violin() +
+  labs(
+    title = "Cross-Validated Prediction Errors",
+    x = "Model",
+    y = "RMSE"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+# Mean RMSE for each model
+cv_df |>
+  summarize(
+    across(starts_with("rmse"), mean)
+  ) |>
+  knitr::kable(digits = 3)
+```
+
+For my model, I chose head circumference, birth length, gestational age, baby sex, smoking during pregnancy, and maternal weight gain because these variables may be related to birthweight.
+
+Most residuals are scattered around zero, but there are some outliers, especially at lower fitted values. This suggests that the model does not fit all observations equally well.
+
+The model has the lowest mean RMSE of 283.347, followed by Model 2 with 288.385 and Model 1 with 330.709. My model performs slightly better than Model 2 and much better than Model 1 in predicting birthweight.
