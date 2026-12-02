@@ -181,7 +181,7 @@ The 95% confidence interval for the beta ratio is (-277.1703, -125.7063), and th
 ```{r}
 # Load and clean data
 birthweight_df =
-  read_csv("data/birthweight.csv") |>
+  read_csv("data/birthweight.csv", show_col_types = FALSE) |>
   janitor::clean_names() |>
   mutate(
     across(c(babysex, frace, mrace, malform), as.factor)
@@ -287,7 +287,7 @@ cv_df |>
   knitr::kable(digits = 3)
 ```
 
-For my model, I chose head circumference, birth length, gestational age, baby sex, smoking during pregnancy, and maternal weight gain because these variables may be related to birthweight.
+The dataset contains 4,342 observations and 20 variables, with no missing values.For my model, I chose head circumference, birth length, gestational age, baby sex, smoking during pregnancy, and maternal weight gain because these variables may be related to birthweight.
 
 Most residuals are scattered around zero, but there are some outliers, especially at lower fitted values. This suggests that the model does not fit all observations equally well.
 
